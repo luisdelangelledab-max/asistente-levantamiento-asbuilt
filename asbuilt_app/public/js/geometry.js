@@ -499,18 +499,36 @@
       return { status: 'fijado', wallId, realLengthMm: targetWall.realLengthMm, conflict: null };
     }
 
-    const conflictPayload = {
+    // Edición libre sin bloqueo por descuadre: conservar la unión cerrada ajustando el vértice final del muro
+    const vEnd = vmap[targetWall.endVertexId];
+    if (vEnd) {
+      vEnd.xMm = bxNew;
+      vEnd.yMm = byNew;
+    }
+    for (let i = 0; i < walls.length; i++) {
+      if (i === targetIdx) continue;
+      const wAdj = walls[i];
+      if (wAdj.startVertexId === targetWall.endVertexId || wAdj.endVertexId === targetWall.endVertexId) {
+        const mAdj = wallGeometryMetrics(wAdj, vmap);
+        wAdj.angleDeg = Number(mAdj.geomAngleDeg.toFixed(3));
+        wAdj.provisionalLengthM = Number((mAdj.geomLengthMm / 1000).toFixed(2));
+        if (wAdj.status === 'fijado' && wAdj.realLengthMm !== null && wAdj.realLengthMm !== undefined) {
+          wAdj.realLengthMm = Number(mAdj.geomLengthMm.toFixed(1));
+        }
+      }
+    }
+    targetWall.realLengthMm = Number(Lnew.toFixed(3));
+    targetWall.provisionalLengthM = Number((Lnew / 1000).toFixed(2));
+    targetWall.angleDeg = Number(angleDeg.toFixed(3));
+    targetWall.status = 'fijado';
+    targetWall.conflictInfo = null;
+    return {
+      status: 'fijado',
       wallId,
-      wallLabel: targetWall.label || wallId,
-      attemptedLengthMm: Number(Lnew.toFixed(3)),
-      previousLengthMm: targetWall.realLengthMm || wallGeometryMetrics(targetWall, vmap).geomLengthMm,
-      residualVectorMm: { rx: Number(rx.toFixed(2)), ry: Number(ry.toFixed(2)) },
-      residualNormMm: Number(resNorm.toFixed(2)),
-      message: `Conflicto geométrico de cierre: Al fijar ${targetWall.label} en ${Lnew.toFixed(1)} mm, los muros ya fijados presentan un descuadre de ${resNorm.toFixed(1)} mm (ΔX=${rx.toFixed(1)}, ΔY=${ry.toFixed(1)} mm). Ninguna medida fijada se alteró sin su permiso.`
+      realLengthMm: targetWall.realLengthMm,
+      angleDeg: targetWall.angleDeg,
+      conflict: null
     };
-    targetWall.status = 'conflicto';
-    targetWall.conflictInfo = conflictPayload;
-    return { status: 'conflicto', wallId, conflict: conflictPayload };
   }
 
   function computeFourReferences(wallWidthMm, wallHeightMm, distLeftMm, distRightMm, distFloorMm, distTopMm) {

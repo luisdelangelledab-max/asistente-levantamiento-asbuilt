@@ -241,18 +241,30 @@
 
   function undo() {
     if (!state.undoStack.length) return;
+    const prevConceptId = state.activeConceptId;
+    const prevMainView = state.mainView;
     state.redoStack.push(JSON.stringify(state.project));
     const prev = JSON.parse(state.undoStack.pop());
     loadProjectIntoState(prev, false);
+    if (prevConceptId && (state.project.concepts || []).some((c) => c.id === prevConceptId)) {
+      state.activeConceptId = prevConceptId;
+    }
+    if (prevMainView) state.mainView = prevMainView;
     saveCurrentProject(false);
     renderAll();
   }
 
   function redo() {
     if (!state.redoStack.length) return;
+    const prevConceptId = state.activeConceptId;
+    const prevMainView = state.mainView;
     state.undoStack.push(JSON.stringify(state.project));
     const next = JSON.parse(state.redoStack.pop());
     loadProjectIntoState(next, false);
+    if (prevConceptId && (state.project.concepts || []).some((c) => c.id === prevConceptId)) {
+      state.activeConceptId = prevConceptId;
+    }
+    if (prevMainView) state.mainView = prevMainView;
     saveCurrentProject(false);
     renderAll();
   }
@@ -880,6 +892,24 @@
       const active = document.activeElement;
       const isInput = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable);
 
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey) {
+        const keyLower = (e.key || '').toLowerCase();
+        if (keyLower === 'z' && !e.shiftKey) {
+          if (!isInput) {
+            e.preventDefault();
+            undo();
+            return;
+          }
+        } else if (keyLower === 'y' || (keyLower === 'z' && e.shiftKey)) {
+          if (!isInput) {
+            e.preventDefault();
+            redo();
+            return;
+          }
+        }
+      }
+
       if (e.key === 'Escape') {
         cancelCurrentDrawing();
       } else if (e.key === 'Enter') {
@@ -1171,18 +1201,46 @@
     };
   }
 
-  function snapToExistingVertexPlan(concept, wx, wy, pixelRadius = 18) {
+  function snapToExistingVertexPlan(concept, wx, wy, pixelRadius = 20, excludeVertexId = null) {
     const tolMm = pixelRadius / Math.max(state.planCam.scale, 0.01);
     let best = null;
     let bestDist = tolMm;
     for (const v of (concept.vertices || [])) {
+      if (excludeVertexId && v.id === excludeVertexId) continue;
       const d = Math.hypot(Number(v.xMm) - wx, Number(v.yMm) - wy);
       if (d <= bestDist) {
         bestDist = d;
         best = v;
       }
     }
-    if (best) return { x: Number(best.xMm), y: Number(best.yMm), vertexId: best.id };
+    if (best) {
+      let hostW = null;
+      let anchorEnd = null;
+      for (const w of (concept.walls || [])) {
+        if (w.startVertexId === best.id) {
+          hostW = w;
+          anchorEnd = 'START';
+          break;
+        }
+        if (w.endVertexId === best.id) {
+          hostW = w;
+          anchorEnd = 'END';
+          break;
+        }
+      }
+      const vmap = G.getVertexMap(concept);
+      const hostLen = hostW ? Math.round(G.wallGeometryMetrics(hostW, vmap).geomLengthMm) : 0;
+      return {
+        x: Number(best.xMm),
+        y: Number(best.yMm),
+        vertexId: best.id,
+        hostWallId: hostW ? hostW.id : null,
+        hostWallLabel: hostW ? (hostW.label || hostW.code) : null,
+        anchorEnd,
+        offsetFromStartMm: anchorEnd === 'END' ? hostLen : 0,
+        offsetFromEndMm: anchorEnd === 'START' ? hostLen : 0
+      };
+    }
 
     // Si no cayó en una esquina existente, verificar si se hizo clic sobre el cuerpo de un muro existente
     // para que el muro extra nazca exactamente desde ese muro con cotas de posicionamiento
@@ -1196,6 +1254,7 @@
           vertexId: null,
           hostWallId: wallProj.hostWallId,
           hostWallLabel: wallProj.hostWallLabel,
+          anchorEnd: 'MIDDLE',
           hostWallLengthMm: wallProj.hostWallLengthMm,
           offsetFromStartMm: wallProj.offsetFromStartMm,
           offsetFromEndMm: wallProj.offsetFromEndMm
@@ -1248,7 +1307,7 @@
     return best;
   }
 
-  function findWallEndNodeNearPlan(concept, wx, wy, pixelRadius = 24) {
+  function findWallEndNodeNearPlan(concept, wx, wy, pixelRadius = 26) {
     if (!concept || !concept.walls || !concept.walls.length) return null;
     const vmap = G.getVertexMap(concept);
     const tolMm = pixelRadius / Math.max(state.planCam.scale, 0.01);
@@ -1259,24 +1318,35 @@
     for (const w of concept.walls) {
       const m = G.wallGeometryMetrics(w, vmap);
       if (!m || m.geomLengthMm < 1) continue;
-      const d = Math.hypot(m.bx - wx, m.by - wy);
-      if (d <= tolMm) {
-        // Priorizar el muro actualmente seleccionado si coincide el vértice
-        const score = (w.id === selectedWallId) ? (d - tolMm * 0.5) : d;
-        if (score < bestScore) {
-          bestScore = score;
-          best = {
-            wallId: w.id,
-            vertexId: w.endVertexId,
-            wallLabel: w.label,
-            startX: m.ax,
-            startY: m.ay,
-            endX: m.bx,
-            endY: m.by,
-            ux: (m.bx - m.ax) / m.geomLengthMm,
-            uy: (m.by - m.ay) / m.geomLengthMm,
-            initialLengthMm: m.geomLengthMm
-          };
+      const endpoints = [
+        { nodeEnd: 'END', vertexId: w.endVertexId, anchorVertexId: w.startVertexId, x: m.bx, y: m.by, ax: m.ax, ay: m.ay },
+        { nodeEnd: 'START', vertexId: w.startVertexId, anchorVertexId: w.endVertexId, x: m.ax, y: m.ay, ax: m.bx, ay: m.by }
+      ];
+      for (const ep of endpoints) {
+        const d = Math.hypot(ep.x - wx, ep.y - wy);
+        if (d <= tolMm) {
+          // Priorizar el muro seleccionado y en igualdad el nodo final
+          const selBias = (w.id === selectedWallId) ? tolMm * 0.55 : 0;
+          const endBias = (ep.nodeEnd === 'END') ? tolMm * 0.05 : 0;
+          const score = d - selBias - endBias;
+          if (score < bestScore) {
+            bestScore = score;
+            const len = Math.max(Math.hypot(ep.x - ep.ax, ep.y - ep.ay), 1);
+            best = {
+              wallId: w.id,
+              nodeEnd: ep.nodeEnd,
+              vertexId: ep.vertexId,
+              anchorVertexId: ep.anchorVertexId,
+              wallLabel: w.label,
+              startX: ep.ax,
+              startY: ep.ay,
+              endX: ep.x,
+              endY: ep.y,
+              ux: (ep.x - ep.ax) / len,
+              uy: (ep.y - ep.ay) / len,
+              initialLengthMm: len
+            };
+          }
         }
       }
     }
@@ -1360,12 +1430,13 @@
     };
   }
 
-  function applyPlanEndNodeShift(concept, wallId, vertexId, dxShift, dyShift) {
+  function applyPlanEndNodeShift(concept, wallId, vertexId, dxShift, dyShift, anchorVertexId = null) {
     const walls = concept.walls || [];
     const vmap = G.getVertexMap(concept);
     const targetIdx = walls.findIndex((w) => w.id === wallId);
     if (targetIdx < 0) return;
     const targetWall = walls[targetIdx];
+    const fixedVid = anchorVertexId || (targetWall.endVertexId === vertexId ? targetWall.startVertexId : targetWall.endVertexId);
 
     const firstVid = walls.length ? walls[0].startVertexId : null;
     const lastVid = walls.length ? walls[walls.length - 1].endVertexId : null;
@@ -1373,11 +1444,26 @@
 
     if (!topologicallyClosed) {
       const visited = new Set([vertexId]);
-      for (let i = targetIdx + 1; i < walls.length; i++) {
-        const w = walls[i];
-        if (w.startVertexId === targetWall.startVertexId || w.endVertexId === targetWall.startVertexId) continue;
-        if (visited.has(w.startVertexId)) visited.add(w.endVertexId);
-        if (visited.has(w.endVertexId)) visited.add(w.startVertexId);
+      // Si movemos en dirección axial pura un nodo intermedio, propagar aguas abajo; si es nodo libre, solo mueve vertexId
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const w of walls) {
+          if (w.id === wallId) continue;
+          if (w.startVertexId === fixedVid || w.endVertexId === fixedVid) continue;
+          if (visited.has(w.startVertexId) && !visited.has(w.endVertexId)) {
+            visited.add(w.endVertexId);
+            changed = true;
+          } else if (visited.has(w.endVertexId) && !visited.has(w.startVertexId)) {
+            visited.add(w.startVertexId);
+            changed = true;
+          }
+        }
+      }
+      // Evitar arrastrar otros nodos si estamos en modo movimiento libre 2D
+      if (state.draggingPlanNode && state.draggingPlanNode.freeMove) {
+        visited.clear();
+        visited.add(vertexId);
       }
       for (const vid of visited) {
         const v = vmap[vid];
@@ -1611,14 +1697,16 @@
 
     // MODO SELECCIÓN EXCLUSIVA (NUNCA inicia trazo)
     if (state.planTool === 'SELECT') {
-      const endNodeHit = findWallEndNodeNearPlan(c, wPt.x, wPt.y, 24);
+      const endNodeHit = findWallEndNodeNearPlan(c, wPt.x, wPt.y, 26);
       if (endNodeHit) {
         pushUndoSnapshot();
         state.selectedEntity = { kind: 'WALL', id: endNodeHit.wallId };
         state.activeWallId = endNodeHit.wallId;
         state.draggingPlanNode = {
           wallId: endNodeHit.wallId,
+          nodeEnd: endNodeHit.nodeEnd,
           vertexId: endNodeHit.vertexId,
+          anchorVertexId: endNodeHit.anchorVertexId,
           wallLabel: endNodeHit.wallLabel,
           startX: endNodeHit.startX,
           startY: endNodeHit.startY,
@@ -1628,6 +1716,8 @@
           lastY: endNodeHit.endY,
           lengthMm: Math.round(endNodeHit.initialLengthMm),
           snapped: false,
+          freeMove: false,
+          snapTargetVertexId: null,
           guides: []
         };
         if (e.target && typeof e.target.setPointerCapture === 'function' && e.pointerId !== undefined) {
@@ -1791,18 +1881,32 @@
         vStartId = G.newId('v');
         c.vertices.push({ id: vStartId, xMm: startPt.x, yMm: startPt.y });
       }
-      const endSnap = snapToExistingVertexPlan(c, endConstrained.x, endConstrained.y, 14);
+      // Priorizar conexión directa al vértice existente si el usuario hizo clic cerca de inicio/fin de un muro
+      const rawEndSnap = snapToExistingVertexPlan(c, wPt.x, wPt.y, 22, vStartId);
+      const endSnap = (rawEndSnap && rawEndSnap.vertexId)
+        ? rawEndSnap
+        : snapToExistingVertexPlan(c, endConstrained.x, endConstrained.y, 18, vStartId);
       let vEndId = endSnap.vertexId;
-      if (!vEndId || vEndId === vStartId) {
+      let finalEndX = endConstrained.x;
+      let finalEndY = endConstrained.y;
+      if (vEndId && vEndId !== vStartId) {
+        finalEndX = endSnap.x;
+        finalEndY = endSnap.y;
+      } else {
         vEndId = G.newId('v');
-        const finalEndX = (!startPt.hostWallId && endSnap.hostWallId) ? endSnap.x : endConstrained.x;
-        const finalEndY = (!startPt.hostWallId && endSnap.hostWallId) ? endSnap.y : endConstrained.y;
+        if (!startPt.hostWallId && endSnap.hostWallId) {
+          finalEndX = endSnap.x;
+          finalEndY = endSnap.y;
+        }
         c.vertices.push({ id: vEndId, xMm: finalEndX, yMm: finalEndY });
-      } else if (!startPt.hostWallId && c.walls && c.walls.length >= 2 && vEndId === c.walls[0].startVertexId) {
+      }
+      if (!startPt.hostWallId && c.walls && c.walls.length >= 2 && vEndId === c.walls[0].startVertexId) {
         c.isClosedLoop = true;
       }
+      const actualLenMm = Math.round(Math.hypot(finalEndX - startPt.x, finalEndY - startPt.y));
+      const actualAngDeg = Number((((Math.atan2(finalEndY - startPt.y, finalEndX - startPt.x) * 180) / Math.PI + 360) % 360).toFixed(3));
 
-      const hostAtt = startPt.hostWallId
+      const hostAtt = (startPt.hostWallId && !startPt.vertexId)
         ? {
             attachedEnd: 'START',
             attachedVertexId: vStartId,
@@ -1811,7 +1915,7 @@
             offsetFromStartMm: startPt.offsetFromStartMm,
             offsetFromEndMm: startPt.offsetFromEndMm
           }
-        : (endSnap.hostWallId
+        : ((endSnap.hostWallId && !endSnap.vertexId)
             ? {
                 attachedEnd: 'END',
                 attachedVertexId: vEndId,
@@ -1830,12 +1934,12 @@
         code: `M${String(nextNum).padStart(2, '0')}`,
         startVertexId: vStartId,
         endVertexId: vEndId,
-        provisionalLengthM: Number((endConstrained.lengthMm / 1000).toFixed(2)),
+        provisionalLengthM: Number((actualLenMm / 1000).toFixed(2)),
         realLengthMm: null,
         heightMm: c.heightMm || state.project.predominantHeightMm || 2600,
         heightMode: 'INHERITED',
         thicknessMm: 150,
-        angleDeg: endConstrained.angleDeg,
+        angleDeg: actualAngDeg,
         angleMode: state.orthoMode ? 'ORTHO' : 'MANUAL',
         outwardNormalSign: 1,
         status: 'provisional',
@@ -1847,7 +1951,11 @@
       G.autoOrientWallNormals(c);
       state.activeWallId = newWall.id;
       state.selectedEntity = { kind: 'WALL', id: newWall.id };
-      if (newWall.hostAttachment) {
+      if (startPt.anchorEnd === 'START') {
+        showToastNotification(`${newWall.label} conectado: nace en inicio del muro (${startPt.hostWallLabel}).`);
+      } else if (startPt.anchorEnd === 'END') {
+        showToastNotification(`${newWall.label} conectado: nace en final del muro (${startPt.hostWallLabel}).`);
+      } else if (newWall.hostAttachment) {
         showToastNotification(`${newWall.label} generado desde ${newWall.hostAttachment.hostWallLabel} (a ${newWall.hostAttachment.offsetFromStartMm} mm / ${newWall.hostAttachment.offsetFromEndMm} mm).`);
       }
     } else if (state.planTool === 'SARDINEL') {
@@ -1903,21 +2011,50 @@
       const c = getActivePlanConcept();
       if (!c) return;
       const drag = state.draggingPlanNode;
-      const rawProj = (wPt.x - drag.startX) * drag.ux + (wPt.y - drag.startY) * drag.uy;
-      const snapRes = computeParallelWallMagnetSnap(c, drag, rawProj);
-      const newX = Number((drag.startX + snapRes.lengthMm * drag.ux).toFixed(3));
-      const newY = Number((drag.startY + snapRes.lengthMm * drag.uy).toFixed(3));
+      // 1. Verificar si el usuario acerca el nodo a otro vértice existente para conectarlo libremente
+      const vertexSnap = snapToExistingVertexPlan(c, wPt.x, wPt.y, 16, drag.vertexId);
+      const perpDistMm = Math.abs(-(wPt.x - drag.startX) * drag.uy + (wPt.y - drag.startY) * drag.ux);
+      const perpDistPx = perpDistMm * Math.max(state.planCam.scale, 0.01);
+
+      let newX, newY;
+      if (vertexSnap && vertexSnap.vertexId && vertexSnap.vertexId !== drag.anchorVertexId) {
+        newX = vertexSnap.x;
+        newY = vertexSnap.y;
+        drag.freeMove = true;
+        drag.snapTargetVertexId = vertexSnap.vertexId;
+        drag.snapped = true;
+        drag.guides = [{ kind: 'VERTEX_CONNECT', refLabel: vertexSnap.hostWallLabel || 'Nodo' }];
+        drag.lengthMm = Math.round(Math.hypot(newX - drag.startX, newY - drag.startY));
+      } else if (perpDistPx > 28) {
+        // Desplazamiento libre 2D cuando el usuario saca el nodo del eje del muro
+        newX = Math.round(wPt.x / 10) * 10;
+        newY = Math.round(wPt.y / 10) * 10;
+        drag.freeMove = true;
+        drag.snapTargetVertexId = null;
+        drag.snapped = false;
+        drag.guides = [];
+        drag.lengthMm = Math.round(Math.hypot(newX - drag.startX, newY - drag.startY));
+      } else {
+        // Deslizamiento sobre la dirección del muro con anclaje ortogonal magnético a muros paralelos
+        const rawProj = (wPt.x - drag.startX) * drag.ux + (wPt.y - drag.startY) * drag.uy;
+        const snapRes = computeParallelWallMagnetSnap(c, drag, rawProj);
+        newX = Number((drag.startX + snapRes.lengthMm * drag.ux).toFixed(3));
+        newY = Number((drag.startY + snapRes.lengthMm * drag.uy).toFixed(3));
+        drag.freeMove = false;
+        drag.snapTargetVertexId = null;
+        drag.lengthMm = snapRes.lengthMm;
+        drag.snapped = snapRes.snapped;
+        drag.guides = snapRes.guides;
+      }
+
       const dxShift = newX - drag.lastX;
       const dyShift = newY - drag.lastY;
 
       if (Math.abs(dxShift) > 0.001 || Math.abs(dyShift) > 0.001) {
-        applyPlanEndNodeShift(c, drag.wallId, drag.vertexId, dxShift, dyShift);
+        applyPlanEndNodeShift(c, drag.wallId, drag.vertexId, dxShift, dyShift, drag.anchorVertexId);
         drag.lastX = newX;
         drag.lastY = newY;
       }
-      drag.lengthMm = snapRes.lengthMm;
-      drag.snapped = snapRes.snapped;
-      drag.guides = snapRes.guides;
       renderPlanCanvas();
       return;
     }
@@ -1982,15 +2119,28 @@
       if (c) {
         const w = (c.walls || []).find((item) => item.id === drag.wallId);
         if (w) {
-          w.provisionalLengthM = Number((drag.lengthMm / 1000).toFixed(2));
-          if (w.status === 'fijado' || (w.realLengthMm !== null && w.realLengthMm !== undefined)) {
-            w.realLengthMm = Number(drag.lengthMm.toFixed(1));
+          if (drag.snapTargetVertexId && drag.snapTargetVertexId !== drag.anchorVertexId) {
+            if (drag.nodeEnd === 'START') {
+              w.startVertexId = drag.snapTargetVertexId;
+            } else {
+              w.endVertexId = drag.snapTargetVertexId;
+            }
           }
+          const vmap = G.getVertexMap(c);
+          const mNow = G.wallGeometryMetrics(w, vmap);
+          w.angleDeg = Number(mNow.geomAngleDeg.toFixed(3));
+          w.provisionalLengthM = Number((mNow.geomLengthMm / 1000).toFixed(2));
+          if (w.status === 'fijado' || (w.realLengthMm !== null && w.realLengthMm !== undefined)) {
+            w.realLengthMm = Number(mNow.geomLengthMm.toFixed(1));
+          }
+          G.detectWallHostAttachment(c, w);
         }
         G.autoOrientWallNormals(c);
         saveCurrentProject(false);
         renderAll();
-        if (drag.snapped && drag.guides && drag.guides.length > 0) {
+        if (drag.snapTargetVertexId) {
+          showToastNotification(`🔗 ${drag.wallLabel} conectado al nodo.`);
+        } else if (drag.snapped && drag.guides && drag.guides.length > 0) {
           const g0 = drag.guides[0];
           showToastNotification(`🧲 ${drag.wallLabel} anclado a ${drag.lengthMm} mm (paralelo a ${g0.refLabel}).`);
         }
@@ -2334,15 +2484,15 @@
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Vértices extremos
-      for (const [idxPt, pt] of [p1, p2].entries()) {
-        const isEndHandle = idxPt === 1 && (state.planTool === 'SELECT' || isSelected);
+      // Vértices extremos (tanto inicio como final son deslizables en modo SELECT)
+      for (const pt of [p1, p2]) {
+        const isEditableHandle = (state.planTool === 'SELECT' || isSelected);
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, isEndHandle ? 6 : 4.5, 0, Math.PI * 2);
-        ctx.fillStyle = isEndHandle ? '#eff6ff' : '#ffffff';
+        ctx.arc(pt.x, pt.y, isEditableHandle ? 6 : 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = isEditableHandle ? '#eff6ff' : '#ffffff';
         ctx.fill();
-        ctx.lineWidth = isEndHandle ? 2.5 : 2;
-        ctx.strokeStyle = isEndHandle ? '#2563eb' : '#0f172a';
+        ctx.lineWidth = isEditableHandle ? 2.5 : 2;
+        ctx.strokeStyle = isEditableHandle ? '#2563eb' : '#0f172a';
         ctx.stroke();
       }
 
@@ -2633,7 +2783,11 @@
       ctx.strokeStyle = '#4f46e5';
       ctx.stroke();
 
-      const tag = `📍 Nace en ${sp.hostWallLabel}: ${sp.offsetFromStartMm} mm | ${sp.offsetFromEndMm} mm`;
+      const tag = sp.anchorEnd === 'START'
+        ? `📍 Nace en inicio del muro (${sp.hostWallLabel})`
+        : (sp.anchorEnd === 'END'
+            ? `📍 Nace en final del muro (${sp.hostWallLabel})`
+            : `📍 Nace en ${sp.hostWallLabel}: ${sp.offsetFromStartMm} mm | ${sp.offsetFromEndMm} mm`);
       ctx.font = 'bold 11.5px Inter, sans-serif';
       const tw = ctx.measureText(tag).width + 16;
       ctx.fillStyle = '#312e81';
