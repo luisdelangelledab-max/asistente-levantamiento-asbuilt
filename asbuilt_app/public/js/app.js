@@ -1526,6 +1526,7 @@
       elevCanvas.addEventListener('pointerdown', onElevPointerDown);
       elevCanvas.addEventListener('pointermove', onElevPointerMove);
       elevCanvas.addEventListener('pointerup', onElevPointerUp);
+      elevCanvas.addEventListener('pointercancel', onElevPointerUp);
       elevCanvas.addEventListener('wheel', (e) => {
         e.preventDefault();
         const factor = e.deltaY < 0 ? 1.12 : 0.89;
@@ -1537,6 +1538,136 @@
       elevCanvas.addEventListener('touchend', onElevTouchEnd, { passive: false });
       elevCanvas.addEventListener('touchcancel', onElevTouchEnd, { passive: false });
     }
+    bindElevationPaletteTouchDrag();
+  }
+
+  function bindElevationPaletteTouchDrag() {
+    const paletteBtns = document.querySelectorAll('#viewElevation .left-toolbar .tool-btn[draggable="true"]');
+    if (!paletteBtns.length) return;
+
+    let touchDrag = null;
+    let ghostEl = null;
+    let holdTimer = null;
+    let suppressNextClick = false;
+
+    const removeGhost = () => {
+      if (ghostEl && ghostEl.parentNode) {
+        ghostEl.parentNode.removeChild(ghostEl);
+      }
+      ghostEl = null;
+    };
+
+    const activateDrag = (clientX, clientY) => {
+      if (!touchDrag || touchDrag.active) return;
+      touchDrag.active = true;
+      suppressNextClick = true;
+      removeGhost();
+      ghostEl = document.createElement('div');
+      ghostEl.className = 'elev-palette-drag-ghost';
+      ghostEl.textContent = touchDrag.label;
+      ghostEl.style.left = `${clientX}px`;
+      ghostEl.style.top = `${clientY}px`;
+      document.body.appendChild(ghostEl);
+    };
+
+    const parseDragArgs = (btn) => {
+      const attr = btn.getAttribute('ondragstart') || '';
+      const m = attr.match(/onPaletteDragStart\(event,\s*'([^']+)',\s*'([^']+)'\)/);
+      if (!m) return null;
+      return { category: m[1], subType: m[2] };
+    };
+
+    paletteBtns.forEach((btn) => {
+      const parsed = parseDragArgs(btn);
+      if (!parsed) return;
+
+      btn.addEventListener('click', (ev) => {
+        if (suppressNextClick) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          suppressNextClick = false;
+        }
+      }, true);
+
+      btn.addEventListener('touchstart', (ev) => {
+        if (!ev.touches || ev.touches.length !== 1) return;
+        const t = ev.touches[0];
+        if (holdTimer) clearTimeout(holdTimer);
+        touchDrag = {
+          category: parsed.category,
+          subType: parsed.subType,
+          label: btn.textContent.trim(),
+          startX: t.clientX,
+          startY: t.clientY,
+          lastX: t.clientX,
+          lastY: t.clientY,
+          active: false
+        };
+        holdTimer = setTimeout(() => {
+          if (touchDrag) activateDrag(touchDrag.lastX, touchDrag.lastY);
+        }, 180);
+      }, { passive: true });
+
+      btn.addEventListener('touchmove', (ev) => {
+        if (!touchDrag || !ev.touches || ev.touches.length !== 1) return;
+        const t = ev.touches[0];
+        touchDrag.lastX = t.clientX;
+        touchDrag.lastY = t.clientY;
+        const dx = t.clientX - touchDrag.startX;
+        const dy = t.clientY - touchDrag.startY;
+        if (!touchDrag.active) {
+          if (Math.abs(dx) > 10 && Math.abs(dx) >= Math.abs(dy) * 0.6) {
+            if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+            activateDrag(t.clientX, t.clientY);
+          } else if (Math.abs(dy) > 14) {
+            if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+            touchDrag = null;
+            return;
+          }
+        }
+        if (touchDrag && touchDrag.active) {
+          ev.preventDefault();
+          if (ghostEl) {
+            ghostEl.style.left = `${t.clientX}px`;
+            ghostEl.style.top = `${t.clientY}px`;
+          }
+        }
+      }, { passive: false });
+
+      const finishTouch = (ev) => {
+        if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+        if (!touchDrag) return;
+        const wasActive = touchDrag.active;
+        const dropX = (ev.changedTouches && ev.changedTouches[0]) ? ev.changedTouches[0].clientX : touchDrag.lastX;
+        const dropY = (ev.changedTouches && ev.changedTouches[0]) ? ev.changedTouches[0].clientY : touchDrag.lastY;
+        const { category, subType } = touchDrag;
+        touchDrag = null;
+        removeGhost();
+
+        if (wasActive) {
+          ev.preventDefault();
+          const canvas = document.getElementById('elevationCanvas');
+          if (canvas) {
+            const rect = canvas.getBoundingClientRect();
+            if (dropX >= rect.left && dropX <= rect.right && dropY >= rect.top && dropY <= rect.bottom) {
+              const sx = dropX - rect.left;
+              const sy = dropY - rect.top;
+              const uMm = Math.round((sx - state.elevCam.x) / state.elevCam.scale);
+              const vMm = Math.round((state.elevCam.y - sy) / state.elevCam.scale);
+              insertElevationElement(category, subType, uMm, vMm);
+            }
+          }
+          setTimeout(() => { suppressNextClick = false; }, 100);
+        }
+      };
+
+      btn.addEventListener('touchend', finishTouch, { passive: false });
+      btn.addEventListener('touchcancel', () => {
+        if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+        touchDrag = null;
+        removeGhost();
+      });
+    });
   }
 
   // --- Handlers de gestos táctiles con dos dedos (iPad/Tablet) ---
@@ -3481,6 +3612,9 @@
           state.selectedEntity = { kind: 'ELEMENT', id: el.id };
           state.draggingElevElementId = el.id;
           state.dragElevOffset = { du: uMm - uStart, dv: vMm - vStart };
+          if (e.target && typeof e.target.setPointerCapture === 'function' && e.pointerId !== undefined) {
+            try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
+          }
           renderAll();
           return;
         }
@@ -3488,13 +3622,17 @@
         const r = el.references || {};
         const ex = Number(r.distLeftMm || 0);
         const ey = Number(r.distFloorMm || 0);
-        const hw = Math.max(Number(el.widthMm || 80) * 0.6, 120);
-        const hh = Math.max(Number(el.heightMm || 115) * 0.6, 120);
+        const minTouchMm = 26 / Math.max(state.elevCam.scale, 0.01);
+        const hw = Math.max(Number(el.widthMm || 80) * 0.6, 120, minTouchMm);
+        const hh = Math.max(Number(el.heightMm || 115) * 0.6, 120, minTouchMm);
         if (Math.abs(uMm - ex) <= hw && Math.abs(vMm - ey) <= hh) {
           pushUndoSnapshot();
           state.selectedEntity = { kind: 'ELEMENT', id: el.id };
           state.draggingElevElementId = el.id;
           state.dragElevOffset = { du: 0, dv: 0 };
+          if (e.target && typeof e.target.setPointerCapture === 'function' && e.pointerId !== undefined) {
+            try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
+          }
           renderAll();
           return;
         }
