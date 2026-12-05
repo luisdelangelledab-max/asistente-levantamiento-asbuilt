@@ -369,6 +369,10 @@
       if (resp.ok) {
         const blob = await resp.blob();
         triggerBlobDownload(blob, filename);
+        if (global.ASBuiltVoiceordHandoff) {
+          const md = global.ASBuiltVoiceordHandoff.buildVoiceordHandoff(project).markdown;
+          triggerBlobDownload(new Blob([md], { type: 'text/markdown;charset=utf-8' }), `${safeName}_VOICEORD.md`);
+        }
         return {
           mode: 'SERVER_EZDXF',
           filename,
@@ -383,6 +387,10 @@
     const dxfText = generateClientDxfString(project, auditInfo);
     const blob = new Blob([dxfText], { type: 'application/dxf;charset=utf-8' });
     triggerBlobDownload(blob, filename);
+    if (global.ASBuiltVoiceordHandoff) {
+      const md = global.ASBuiltVoiceordHandoff.buildVoiceordHandoff(project).markdown;
+      triggerBlobDownload(new Blob([md], { type: 'text/markdown;charset=utf-8' }), `${safeName}_VOICEORD.md`);
+    }
     return { mode: 'CLIENT_AC1024', filename, auditErrors: 0 };
   }
 

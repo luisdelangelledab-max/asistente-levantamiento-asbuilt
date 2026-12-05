@@ -36,6 +36,7 @@
     draggingElevElementId: null,
     draggingElevTopPointIdx: null,
     dragElevOffset: null,
+    draggingPlanNode: null,
     hoverWallSnapPreview: null,
     undoStack: [],
     redoStack: [],
@@ -87,7 +88,7 @@
     if (typeof caches !== 'undefined') {
       caches.keys().then((keys) => {
         keys.forEach((key) => {
-          if (key !== 'asbuilt-mobiliario-v2.7.0') {
+          if (key !== 'asbuilt-mobiliario-v2.5.1') {
             caches.delete(key);
           }
         });
@@ -95,7 +96,7 @@
     }
 
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-      navigator.serviceWorker.register('./sw.js?v=2.7.0').then((reg) => {
+      navigator.serviceWorker.register('./sw.js?v=2.5.1').then((reg) => {
         reg.update();
       }).catch(() => {});
     }
@@ -512,7 +513,11 @@
   function downloadBackupJson() {
     if (!state.project) return;
     const safe = String(state.project.name || 'Proyecto_AsBuilt').replace(/[^a-zA-Z0-9_\-]+/g, '_');
-    const blob = new Blob([JSON.stringify(state.project, null, 2)], { type: 'application/json;charset=utf-8' });
+    const payload = { ...state.project };
+    if (global.ASBuiltVoiceordHandoff) {
+      payload.voiceord = global.ASBuiltVoiceordHandoff.buildVoiceordHandoff(state.project);
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
     global.ASBuiltDxfExporter.triggerBlobDownload(blob, `${safe}.asbuilt.json`);
     showToastNotification(`Archivo transferible descargado: ${safe}.asbuilt.json`);
   }
@@ -1243,6 +1248,153 @@
     return best;
   }
 
+  function findWallEndNodeNearPlan(concept, wx, wy, pixelRadius = 24) {
+    if (!concept || !concept.walls || !concept.walls.length) return null;
+    const vmap = G.getVertexMap(concept);
+    const tolMm = pixelRadius / Math.max(state.planCam.scale, 0.01);
+    const selectedWallId = (state.selectedEntity && state.selectedEntity.kind === 'WALL') ? state.selectedEntity.id : null;
+    let best = null;
+    let bestScore = Infinity;
+
+    for (const w of concept.walls) {
+      const m = G.wallGeometryMetrics(w, vmap);
+      if (!m || m.geomLengthMm < 1) continue;
+      const d = Math.hypot(m.bx - wx, m.by - wy);
+      if (d <= tolMm) {
+        // Priorizar el muro actualmente seleccionado si coincide el vértice
+        const score = (w.id === selectedWallId) ? (d - tolMm * 0.5) : d;
+        if (score < bestScore) {
+          bestScore = score;
+          best = {
+            wallId: w.id,
+            vertexId: w.endVertexId,
+            wallLabel: w.label,
+            startX: m.ax,
+            startY: m.ay,
+            endX: m.bx,
+            endY: m.by,
+            ux: (m.bx - m.ax) / m.geomLengthMm,
+            uy: (m.by - m.ay) / m.geomLengthMm,
+            initialLengthMm: m.geomLengthMm
+          };
+        }
+      }
+    }
+    return best;
+  }
+
+  function computeParallelWallMagnetSnap(concept, dragInfo, rawLengthMm) {
+    const minLen = 200;
+    const rawLen = Math.max(Number(rawLengthMm) || minLen, minLen);
+    const vmap = G.getVertexMap(concept);
+    const snapTolMm = Math.min(Math.max(14 / Math.max(state.planCam.scale, 0.01), 45), 160);
+    const candidates = [];
+
+    for (const p of (concept.walls || [])) {
+      if (p.id === dragInfo.wallId) continue;
+      const pm = G.wallGeometryMetrics(p, vmap);
+      if (!pm || pm.geomLengthMm < 1) continue;
+      const pux = (pm.bx - pm.ax) / pm.geomLengthMm;
+      const puy = (pm.by - pm.ay) / pm.geomLengthMm;
+      // Verificar paralelismo (producto punto cercano a +-1)
+      if (Math.abs(dragInfo.ux * pux + dragInfo.uy * puy) <= 0.985) continue;
+
+      const equalLen = Math.round(pm.geomLengthMm);
+      if (equalLen >= minLen) {
+        candidates.push({
+          lengthMm: equalLen,
+          kind: 'EQUAL_LENGTH',
+          refWallId: p.id,
+          refLabel: p.label,
+          refLenMm: equalLen
+        });
+      }
+
+      const tA = (pm.ax - dragInfo.startX) * dragInfo.ux + (pm.ay - dragInfo.startY) * dragInfo.uy;
+      if (tA >= minLen) {
+        candidates.push({
+          lengthMm: Math.round(tA),
+          kind: 'ORTHO_ALIGN',
+          refWallId: p.id,
+          refLabel: p.label,
+          alignPt: { x: pm.ax, y: pm.ay }
+        });
+      }
+
+      const tB = (pm.bx - dragInfo.startX) * dragInfo.ux + (pm.by - dragInfo.startY) * dragInfo.uy;
+      if (tB >= minLen) {
+        candidates.push({
+          lengthMm: Math.round(tB),
+          kind: 'ORTHO_ALIGN',
+          refWallId: p.id,
+          refLabel: p.label,
+          alignPt: { x: pm.bx, y: pm.by }
+        });
+      }
+    }
+
+    let bestCand = null;
+    let bestDiff = Infinity;
+    for (const cand of candidates) {
+      const diff = Math.abs(rawLen - cand.lengthMm);
+      if (diff <= snapTolMm && diff < bestDiff) {
+        bestDiff = diff;
+        bestCand = cand;
+      }
+    }
+
+    if (bestCand) {
+      const snappedLen = bestCand.lengthMm;
+      const matchingGuides = candidates.filter((c) => Math.abs(c.lengthMm - snappedLen) <= 2);
+      return {
+        lengthMm: snappedLen,
+        snapped: true,
+        guides: matchingGuides
+      };
+    }
+
+    return {
+      lengthMm: Math.round(rawLen),
+      snapped: false,
+      guides: []
+    };
+  }
+
+  function applyPlanEndNodeShift(concept, wallId, vertexId, dxShift, dyShift) {
+    const walls = concept.walls || [];
+    const vmap = G.getVertexMap(concept);
+    const targetIdx = walls.findIndex((w) => w.id === wallId);
+    if (targetIdx < 0) return;
+    const targetWall = walls[targetIdx];
+
+    const firstVid = walls.length ? walls[0].startVertexId : null;
+    const lastVid = walls.length ? walls[walls.length - 1].endVertexId : null;
+    const topologicallyClosed = Boolean(concept.isClosedLoop) || (walls.length >= 3 && firstVid === lastVid);
+
+    if (!topologicallyClosed) {
+      const visited = new Set([vertexId]);
+      for (let i = targetIdx + 1; i < walls.length; i++) {
+        const w = walls[i];
+        if (w.startVertexId === targetWall.startVertexId || w.endVertexId === targetWall.startVertexId) continue;
+        if (visited.has(w.startVertexId)) visited.add(w.endVertexId);
+        if (visited.has(w.endVertexId)) visited.add(w.startVertexId);
+      }
+      for (const vid of visited) {
+        const v = vmap[vid];
+        if (v) {
+          v.xMm = Number((Number(v.xMm) + dxShift).toFixed(4));
+          v.yMm = Number((Number(v.yMm) + dyShift).toFixed(4));
+        }
+      }
+    } else {
+      const v = vmap[vertexId];
+      if (v) {
+        v.xMm = Number((Number(v.xMm) + dxShift).toFixed(4));
+        v.yMm = Number((Number(v.yMm) + dyShift).toFixed(4));
+      }
+    }
+  }
+
   function computeConstrainedEndPoint(startPt, rawEndPt) {
     const dx = rawEndPt.x - startPt.x;
     const dy = rawEndPt.y - startPt.y;
@@ -1459,6 +1611,32 @@
 
     // MODO SELECCIÓN EXCLUSIVA (NUNCA inicia trazo)
     if (state.planTool === 'SELECT') {
+      const endNodeHit = findWallEndNodeNearPlan(c, wPt.x, wPt.y, 24);
+      if (endNodeHit) {
+        pushUndoSnapshot();
+        state.selectedEntity = { kind: 'WALL', id: endNodeHit.wallId };
+        state.activeWallId = endNodeHit.wallId;
+        state.draggingPlanNode = {
+          wallId: endNodeHit.wallId,
+          vertexId: endNodeHit.vertexId,
+          wallLabel: endNodeHit.wallLabel,
+          startX: endNodeHit.startX,
+          startY: endNodeHit.startY,
+          ux: endNodeHit.ux,
+          uy: endNodeHit.uy,
+          lastX: endNodeHit.endX,
+          lastY: endNodeHit.endY,
+          lengthMm: Math.round(endNodeHit.initialLengthMm),
+          snapped: false,
+          guides: []
+        };
+        if (e.target && typeof e.target.setPointerCapture === 'function' && e.pointerId !== undefined) {
+          try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
+        }
+        renderAll();
+        return;
+      }
+
       const hit = hitTestPlan(c, sx, sy);
       if (hit) {
         state.selectedEntity = hit;
@@ -1721,6 +1899,29 @@
 
     const wPt = screenToWorldPlan(sx, sy);
 
+    if (state.draggingPlanNode) {
+      const c = getActivePlanConcept();
+      if (!c) return;
+      const drag = state.draggingPlanNode;
+      const rawProj = (wPt.x - drag.startX) * drag.ux + (wPt.y - drag.startY) * drag.uy;
+      const snapRes = computeParallelWallMagnetSnap(c, drag, rawProj);
+      const newX = Number((drag.startX + snapRes.lengthMm * drag.ux).toFixed(3));
+      const newY = Number((drag.startY + snapRes.lengthMm * drag.uy).toFixed(3));
+      const dxShift = newX - drag.lastX;
+      const dyShift = newY - drag.lastY;
+
+      if (Math.abs(dxShift) > 0.001 || Math.abs(dyShift) > 0.001) {
+        applyPlanEndNodeShift(c, drag.wallId, drag.vertexId, dxShift, dyShift);
+        drag.lastX = newX;
+        drag.lastY = newY;
+      }
+      drag.lengthMm = snapRes.lengthMm;
+      drag.snapped = snapRes.snapped;
+      drag.guides = snapRes.guides;
+      renderPlanCanvas();
+      return;
+    }
+
     if (state.planTool === 'FREEHAND' && state.isFreehandDrawing) {
       const last = state.freehandRawPoints[state.freehandRawPoints.length - 1];
       if (!last || Math.hypot(wPt.x - last.x, wPt.y - last.y) > 25) {
@@ -1774,6 +1975,28 @@
 
   function onPlanPointerUp() {
     state.isPanning = false;
+    if (state.draggingPlanNode) {
+      const c = getActivePlanConcept();
+      const drag = state.draggingPlanNode;
+      state.draggingPlanNode = null;
+      if (c) {
+        const w = (c.walls || []).find((item) => item.id === drag.wallId);
+        if (w) {
+          w.provisionalLengthM = Number((drag.lengthMm / 1000).toFixed(2));
+          if (w.status === 'fijado' || (w.realLengthMm !== null && w.realLengthMm !== undefined)) {
+            w.realLengthMm = Number(drag.lengthMm.toFixed(1));
+          }
+        }
+        G.autoOrientWallNormals(c);
+        saveCurrentProject(false);
+        renderAll();
+        if (drag.snapped && drag.guides && drag.guides.length > 0) {
+          const g0 = drag.guides[0];
+          showToastNotification(`🧲 ${drag.wallLabel} anclado a ${drag.lengthMm} mm (paralelo a ${g0.refLabel}).`);
+        }
+      }
+      return;
+    }
     if (state.planTool === 'FREEHAND' && state.isFreehandDrawing) {
       state.isFreehandDrawing = false;
       commitFreehandDrawing();
@@ -2112,13 +2335,14 @@
       ctx.setLineDash([]);
 
       // Vértices extremos
-      for (const pt of [p1, p2]) {
+      for (const [idxPt, pt] of [p1, p2].entries()) {
+        const isEndHandle = idxPt === 1 && (state.planTool === 'SELECT' || isSelected);
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, 4.5, 0, Math.PI * 2);
-        ctx.fillStyle = '#ffffff';
+        ctx.arc(pt.x, pt.y, isEndHandle ? 6 : 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = isEndHandle ? '#eff6ff' : '#ffffff';
         ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = isEndHandle ? 2.5 : 2;
+        ctx.strokeStyle = isEndHandle ? '#2563eb' : '#0f172a';
         ctx.stroke();
       }
 
@@ -2342,6 +2566,59 @@
     }
 
     overlayLayer.innerHTML = overlayControlsHtml.join('');
+
+    // 3a. Guías magnéticas ortogonales al arrastrar nodo final en modo SELECT
+    if (state.draggingPlanNode) {
+      const drag = state.draggingPlanNode;
+      const pDrag = worldToScreenPlan(drag.lastX, drag.lastY);
+      ctx.save();
+
+      // Líneas guía ortogonales hacia muros paralelos
+      if (drag.snapped && drag.guides && drag.guides.length > 0) {
+        for (const g of drag.guides) {
+          if (g.kind === 'ORTHO_ALIGN' && g.alignPt) {
+            const pAlign = worldToScreenPlan(g.alignPt.x, g.alignPt.y);
+            ctx.beginPath();
+            ctx.setLineDash([6, 4]);
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#10b981';
+            ctx.moveTo(pDrag.x, pDrag.y);
+            ctx.lineTo(pAlign.x, pAlign.y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            ctx.beginPath();
+            ctx.arc(pAlign.x, pAlign.y, 5, 0, Math.PI * 2);
+            ctx.fillStyle = '#10b981';
+            ctx.fill();
+          }
+        }
+      }
+
+      // Halo activo en el nodo arrastrado
+      ctx.beginPath();
+      ctx.arc(pDrag.x, pDrag.y, 12, 0, Math.PI * 2);
+      ctx.fillStyle = drag.snapped ? 'rgba(16, 185, 129, 0.28)' : 'rgba(37, 99, 235, 0.22)';
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = drag.snapped ? '#059669' : '#1d4ed8';
+      ctx.stroke();
+
+      // Etiqueta flotante con longitud actual y referencia de anclaje
+      const equalGuide = (drag.guides || []).find((g) => g.kind === 'EQUAL_LENGTH');
+      const refLabel = equalGuide
+        ? `🧲 ${drag.lengthMm} mm (= ${equalGuide.refLabel})`
+        : (drag.snapped && drag.guides.length ? `🧲 ${drag.lengthMm} mm (⊥ ${drag.guides[0].refLabel})` : `${drag.lengthMm} mm`);
+      ctx.font = 'bold 12px Inter, sans-serif';
+      const tw = ctx.measureText(refLabel).width + 16;
+      ctx.fillStyle = drag.snapped ? '#065f46' : '#1e3a8a';
+      ctx.fillRect(pDrag.x + 14, pDrag.y - 28, tw, 24);
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(refLabel, pDrag.x + 22, pDrag.y - 16);
+      ctx.restore();
+    }
 
     // 3b. Previsualización magnética cuando el cursor está sobre un muro existente antes de iniciar trazo
     if (state.hoverWallSnapPreview && !state.drawingStartWorld && (state.planTool === 'WALL' || state.planTool === 'CHAINED')) {

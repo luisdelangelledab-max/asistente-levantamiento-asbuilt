@@ -327,7 +327,10 @@ def run_all_tests() -> dict:
     pdf_out.write_bytes(pdf_bytes)
     assert_true(pdf_bytes.startswith(b"%PDF-"), "El archivo generado no tiene cabecera PDF válida")
     # 1 planta cocina + 7 elevaciones de muros + 1 puerta frontal = 9 páginas
-    assert_true(pdf_sum["pagesCount"] == 9, f"Se esperaban 9 páginas en el PDF, se generaron {pdf_sum['pagesCount']}")
+    assert_true(pdf_sum["pagesCount"] >= 10, f"Se esperaban al menos 10 páginas (9 técnicas + handoff VoiceORD), se generaron {pdf_sum['pagesCount']}")
+    from voiceord_handoff import decode_handoff_from_text, extract_text_from_pdf_bytes
+    pdf_text = extract_text_from_pdf_bytes(pdf_bytes)
+    assert_true("VOICEORD_HANDOFF_B64:" in pdf_text, "El PDF debe embeber el payload VoiceORD extraíble")
     record(
         "TC-13",
         "PDF vectorial legible multipágina",
@@ -349,6 +352,22 @@ def run_all_tests() -> dict:
     assert_true(len(aud.errors) == 0, f"ezdxf.audit() reportó errores al reabrir: {aud.errors}")
     assert_true(doc_check.header.get("$INSUNITS") == 4, "$INSUNITS debe ser 4 (Milímetros)")
     assert_true(doc_check.header.get("$ACADVER") == "AC1024", "$ACADVER debe ser AC1024 (R2010)")
+    dxf_text = dxf_out.read_text(encoding="utf-8", errors="replace")
+    assert_true("VOICEORD_HANDOFF_B64:" in dxf_text, "El DXF debe embeber el payload VoiceORD")
+    from voiceord_handoff import build_voiceord_handoff, decode_handoff_from_text
+    ho = build_voiceord_handoff(reopened)
+    decoded = decode_handoff_from_text(dxf_text)
+    assert_true(decoded is not None, "El payload VoiceORD del DXF debe decodificarse")
+    assert_true(len(decoded.get("walls") or []) == 7, "El DXF decodificado debe traer 7 muros")
+    assert_true(len(ho["walls"]) == 7, f"Se esperaban 7 muros VoiceORD, se obtuvieron {len(ho['walls'])}")
+    m1900 = next(w for w in ho["walls"] if abs(float(w["length"]) - 1900) < 0.01)
+    assert_true(abs(float(m1900["thickness"]) - 150) < 0.01, "El muro de 1900 mm debe conservar espesor 150 mm")
+    assert_true(abs(float(m1900["height"]) - 2600) < 0.01, "El muro de 1900 mm debe conservar altura 2600 mm")
+    v01 = ho["windows"][0]
+    assert_true(abs(float(v01["width"]) - 1000) < 0.01 and abs(float(v01["height"]) - 1100) < 0.01, "La ventana debe conservar 1000×1100 mm")
+    pmin = ho["doors"][0]
+    assert_true(abs(float(pmin["width"]) - 898) < 0.01, "La puerta de 9 lecturas debe usar el mínimo de ancho 898 mm")
+    assert_true(abs(float(pmin["height"]) - 2108) < 0.01, "La puerta de 9 lecturas debe usar el mínimo de alto 2108 mm")
 
     msp_check = doc_check.modelspace()
     lwpolys = list(msp_check.query("LWPOLYLINE"))
@@ -362,6 +381,7 @@ def run_all_tests() -> dict:
 const fs = require('fs');
 global.window = global;
 require('./public/js/geometry.js');
+require('./public/js/voiceord_handoff.js');
 require('./public/js/exporter_dxf.js');
 const proj = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
 const audit = window.ASBuiltGeometry.auditProjectForExport(proj);

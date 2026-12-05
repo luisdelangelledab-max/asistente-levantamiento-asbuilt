@@ -212,6 +212,7 @@ DXF_LAYERS_SPEC = [
     ("C_COTAS", 3, "CONTINUOUS"),
     ("C_IDENTIFICADORES", 2, "CONTINUOUS"),
     ("REF_ELEVACIONES", 8, "DASHED"),
+    ("A_VOICEORD_HANDOFF", 2, "CONTINUOUS"),
 ]
 
 
@@ -1134,6 +1135,19 @@ def export_project_to_dxf_bytes(
         f"ESTADO: {stamp_text} | FECHA: {now_iso()[:10]}",
         dxfattribs={"layer": "C_IDENTIFICADORES", "height": 95.0, "insert": (0.0, -1120.0)},
     )
+    from voiceord_handoff import DXF_LAYER as VOICEORD_DXF_LAYER
+    from voiceord_handoff import build_voiceord_handoff, payload_marker_lines
+
+    handoff = build_voiceord_handoff(project_snapshot)
+    msp.add_text(
+        "VOICEORD HANDOFF MM: muros largo/espesor/altura y vanos ancho/alto/x/elevacion",
+        dxfattribs={"layer": VOICEORD_DXF_LAYER, "height": 70.0, "insert": (0.0, -1280.0)},
+    )
+    for idx, line in enumerate(payload_marker_lines(handoff)):
+        msp.add_text(
+            line,
+            dxfattribs={"layer": VOICEORD_DXF_LAYER, "height": 8.0, "insert": (0.0, -1400.0 - (idx * 14.0))},
+        )
 
     for c_idx, concept in enumerate(project_snapshot.get("concepts", [])):
         cname = _sanitize_dxf_text(concept.get("name", f"Concepto {c_idx + 1}"))
@@ -1198,6 +1212,11 @@ def export_project_to_dxf_bytes(
         "isPreliminary": audit_info["requiresPreliminaryConfirmation"],
         "stampText": audit_info["stampText"],
         "byteSize": len(dxf_bytes),
+        "voiceordWalls": len(handoff.get("walls") or []),
+        "voiceordWindows": len(handoff.get("windows") or []),
+        "voiceordDoors": len(handoff.get("doors") or []),
+        "markdown": handoff.get("markdown") or "",
+        "dsl_text": handoff.get("dsl_text") or "",
     }
     return dxf_bytes, summary
 
@@ -1739,6 +1758,36 @@ def export_project_to_pdf_bytes(
         draw_header_footer("Resumen de Proyecto", "Sin conceptos registrados", "Sin escala")
         c.showPage()
 
+    from voiceord_handoff import build_voiceord_handoff, payload_marker_lines
+
+    handoff = build_voiceord_handoff(project_snapshot)
+    draw_header_footer(
+        "HANDOFF VoiceORD (Markdown / DSL en mm)",
+        f"{len(handoff.get('walls') or [])} muros · {len(handoff.get('windows') or [])} ventanas · {len(handoff.get('doors') or [])} puertas",
+        "Texto machine-readable",
+    )
+    c.setFillColor(colors.HexColor("#0f172a"))
+    c.setFont("Courier", 5.5)
+    y = page_h - 36 * rl_mm
+    x = 14 * rl_mm
+    for line in payload_marker_lines(handoff):
+        if y < 22 * rl_mm:
+            c.showPage()
+            draw_header_footer("HANDOFF VoiceORD (continuación)", "Payload embebido", "Texto machine-readable")
+            c.setFillColor(colors.HexColor("#0f172a"))
+            c.setFont("Courier", 5.5)
+            y = page_h - 36 * rl_mm
+        c.drawString(x, y, line[:240])
+        y -= 3.2 * rl_mm
+    y -= 4 * rl_mm
+    c.setFont("Helvetica", 7)
+    for md_line in str(handoff.get("markdown") or "").splitlines()[:80]:
+        if y < 22 * rl_mm:
+            break
+        c.drawString(x, y, md_line[:140])
+        y -= 3.4 * rl_mm
+    c.showPage()
+
     c.save()
     pdf_bytes = buf.getvalue()
     return pdf_bytes, {
@@ -1746,6 +1795,11 @@ def export_project_to_pdf_bytes(
         "byteSize": len(pdf_bytes),
         "isPreliminary": audit_info["requiresPreliminaryConfirmation"],
         "stampText": audit_info["stampText"],
+        "voiceordWalls": len(handoff.get("walls") or []),
+        "voiceordWindows": len(handoff.get("windows") or []),
+        "voiceordDoors": len(handoff.get("doors") or []),
+        "markdown": handoff.get("markdown") or "",
+        "dsl_text": handoff.get("dsl_text") or "",
     }
 
 

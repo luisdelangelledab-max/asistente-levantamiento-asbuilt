@@ -17,7 +17,7 @@ ASSETS_DIR = APP_DIR / "assets"
 PUBLIC_DIR = APP_DIR / "public"
 SCRIPTS_DIR = APP_DIR / "scripts"
 PORT = 3120
-APP_DISPLAY_NAME = "Asistente de Levantamiento AsBuilt"
+APP_DISPLAY_NAME = "Asistente Levantamiento AS-BUILT"
 EXE_NAME = "AsistenteLevantamientoASBUILT.exe"
 
 for d in (ASSETS_DIR, PUBLIC_DIR, SCRIPTS_DIR):

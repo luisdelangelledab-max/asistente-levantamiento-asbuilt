@@ -1,16 +1,16 @@
-const CACHE_NAME = 'asbuilt-mobiliario-v2.7.0';
+const CACHE_NAME = 'asbuilt-mobiliario-v2.5.1';
 const ASSETS = [
   './',
-  './index.html?v=2.7.0',
-  './styles.css?v=2.7.0',
+  './index.html?v=2.5.1',
+  './styles.css?v=2.5.1',
   './manifest.json',
-  './js/geometry.js?v=2.7.0',
-  './js/voiceord_handoff.js?v=2.7.0',
-  './js/dxf_template_data.js?v=2.7.0',
-  './js/exporter_dxf.js?v=2.7.0',
-  './js/exporter_pdf.js?v=2.7.0',
-  './js/app.js?v=2.7.0',
-  './js/test_suite_boceto.js?v=2.7.0'
+  './js/geometry.js?v=2.5.1',
+  './js/voiceord_handoff.js?v=2.5.1',
+  './js/dxf_template_data.js?v=2.5.1',
+  './js/exporter_dxf.js?v=2.5.1',
+  './js/exporter_pdf.js?v=2.5.1',
+  './js/app.js?v=2.5.1',
+  './js/test_suite_boceto.js?v=2.5.1'
 ];
 
 self.addEventListener('install', (event) => {

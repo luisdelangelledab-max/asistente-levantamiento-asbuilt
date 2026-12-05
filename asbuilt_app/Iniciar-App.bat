@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title Asistente de Levantamiento AsBuilt
+title Asistente Levantamiento AS-BUILT
 cd /d "%~dp0"
 start "" "%~dp0AsistenteLevantamientoASBUILT.exe"
 exit /b 0

@@ -36,6 +36,7 @@ from core_engine import (
     preview_renumber_left_to_right,
     progressive_fix_wall_length,
 )
+from voiceord_handoff import build_voiceord_handoff
 
 BASE_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = BASE_DIR / "public"
@@ -679,6 +680,25 @@ async def api_export_dxf_pdf(request: Request) -> Response:
         "X-ASBUILT-Export-Path": str(out_file),
     }
     return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)
+
+
+@app.post("/api/export/voiceord-markdown")
+async def api_export_voiceord_markdown(request: Request) -> Response:
+    body = await request.json()
+    project = body.get("project", body)
+    handoff = build_voiceord_handoff(project)
+    fname = f"{_safe_filename(project.get('name', 'Levantamiento'))}_VOICEORD.md"
+    out_file = EXPORTS_DIR / fname
+    md = handoff.get("markdown") or ""
+    out_file.write_text(md, encoding="utf-8")
+    headers = {
+        "Content-Disposition": f'attachment; filename="{fname}"',
+        "X-ASBUILT-Export-Path": str(out_file),
+        "X-VOICEORD-Walls": str(len(handoff.get("walls") or [])),
+        "X-VOICEORD-Windows": str(len(handoff.get("windows") or [])),
+        "X-VOICEORD-Doors": str(len(handoff.get("doors") or [])),
+    }
+    return Response(content=md.encode("utf-8"), media_type="text/markdown; charset=utf-8", headers=headers)
 
 
 # Montar archivos estáticos de la PWA al final para no interceptar /api/*
