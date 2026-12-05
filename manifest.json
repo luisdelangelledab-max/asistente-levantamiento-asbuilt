@@ -1,7 +1,7 @@
 {
-  "name": "Asistente de Levantamiento AsBuilt",
-  "short_name": "Asistente AsBuilt",
-  "description": "Aplicación AS-BUILT para bocetar ambientes en planta, acotarlos en mm, registrar instalaciones en elevación, puertas de 9 lecturas y exportar PDF/DXF compatibles con Rhino 8.",
+  "name": "Asistente de Levantamiento AsBuilt V2",
+  "short_name": "AsBuilt V2",
+  "description": "Levantamiento AS-BUILT en mm: planta, elevaciones, puertas de 9 lecturas y exportación PDF, DXF Rhino 8, JSON y Markdown VoiceORD.",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#ffffff",

@@ -87,7 +87,7 @@
     if (typeof caches !== 'undefined') {
       caches.keys().then((keys) => {
         keys.forEach((key) => {
-          if (key !== 'asbuilt-mobiliario-v2.4.0') {
+          if (key !== 'asbuilt-mobiliario-v2.7.0') {
             caches.delete(key);
           }
         });
@@ -95,7 +95,7 @@
     }
 
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-      navigator.serviceWorker.register('./sw.js?v=2.4.0').then((reg) => {
+      navigator.serviceWorker.register('./sw.js?v=2.7.0').then((reg) => {
         reg.update();
       }).catch(() => {});
     }
@@ -4605,7 +4605,8 @@
         <strong>Especificación de salida:</strong>
         <ul>
           <li><strong>DXF 2D Editable (Rhino 8):</strong> Formato AC1024 (R2010), <code>$INSUNITS = 4</code> (mm), polilíneas cerradas (<code>70 = 1</code>, ancho <code>43 = 0.0</code>), capas separadas para muros, pollo, vanos, instalaciones, cotas e IDs. Planta y elevaciones desacopladas con 0 traslapes.</li>
-          <li><strong>PDF Técnico Vectorial:</strong> Láminas de planta, elevaciones por muro con 4 referencias y puertas con esquema, 9 lecturas originales y mínimos de referencia.</li>
+          <li><strong>PDF Técnico Vectorial:</strong> Láminas de planta, elevaciones por muro con 4 referencias y puertas con esquema, 9 lecturas originales y mínimos de referencia. Incluye payload VoiceORD embebido.</li>
+          <li><strong>Markdown VoiceORD:</strong> DSL con largo, espesor y altura de muros y ancho, alto, x y elevación de vanos, importable en el previsualizador.</li>
           <li><strong>Protección de Fuente:</strong> Exportar jamás modifica el archivo fuente del proyecto.</li>
         </ul>
       </div>
@@ -4640,6 +4641,16 @@
       if (!ok) return;
     }
     await global.ASBuiltPdfExporter.downloadProjectPdf(state.project, true);
+  }
+
+  function triggerExportVoiceordMarkdown() {
+    if (!state.project || !global.ASBuiltVoiceordHandoff) return;
+    const handoff = global.ASBuiltVoiceordHandoff.buildVoiceordHandoff(state.project);
+    const safeName = String(state.project.name || 'Levantamiento').replace(/[^a-zA-Z0-9_\-]+/g, '_');
+    global.ASBuiltDxfExporter.triggerBlobDownload(
+      new Blob([handoff.markdown], { type: 'text/markdown;charset=utf-8' }),
+      `${safeName}_VOICEORD.md`
+    );
   }
 
   // ==========================================================================
@@ -4845,6 +4856,7 @@
     closeExportModal,
     triggerExportDxf,
     triggerExportPdf,
+    triggerExportVoiceordMarkdown,
     openDxfPdfVisualizer: () => global.ASBuiltPdfExporter && global.ASBuiltPdfExporter.openDxfPdfVisualizer(state.project),
     navigateBack,
     zoomElevation,

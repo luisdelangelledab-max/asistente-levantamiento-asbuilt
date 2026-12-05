@@ -16,7 +16,8 @@
     { name: 'I_HIDROSANITARIA', color: 5 },
     { name: 'C_COTAS', color: 3 },
     { name: 'C_IDENTIFICADORES', color: 2 },
-    { name: 'REF_ELEVACIONES', color: 8 }
+    { name: 'REF_ELEVACIONES', color: 8 },
+    { name: 'A_VOICEORD_HANDOFF', color: 2 }
   ];
 
   function sanitizeText(str) {
@@ -130,6 +131,13 @@
     const stampText = (auditInfo && auditInfo.stampText) || 'LEVANTAMIENTO AS-BUILT (MM)';
     addText(`PROYECTO AS-BUILT: ${project.name || 'Proyecto'} | UNIDADES: MILIMETROS (MM)`, 0, -900, 130, 'C_IDENTIFICADORES');
     addText(`ESTADO: ${stampText}`, 0, -1100, 90, 'C_IDENTIFICADORES');
+    if (global.ASBuiltVoiceordHandoff) {
+      const handoff = global.ASBuiltVoiceordHandoff.buildVoiceordHandoff(project);
+      addText('VOICEORD HANDOFF MM: muros largo/espesor/altura y vanos ancho/alto/x/elevacion', 0, -1280, 70, 'A_VOICEORD_HANDOFF');
+      global.ASBuiltVoiceordHandoff.payloadMarkerLines(handoff).forEach((line, idx) => {
+        addText(line, 0, -1400 - (idx * 14), 8, 'A_VOICEORD_HANDOFF');
+      });
+    }
 
     let currentBandY = 0;
     const bandGapY = 3500;

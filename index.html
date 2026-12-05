@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Asistente de Levantamiento AsBuilt</title>
   <script>
-    const APP_VERSION = '2.4.0';
+    const APP_VERSION = '2.7.0';
     if (localStorage.getItem('asbuilt_app_version') !== APP_VERSION) {
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.getRegistrations().then(function(regs) {
@@ -21,7 +21,7 @@
     }
   </script>
   <link rel="manifest" href="./manifest.json" />
-  <link rel="stylesheet" href="./styles.css?v=2.4.0" />
+  <link rel="stylesheet" href="./styles.css?v=2.7.0" />
 </head>
 <body>
   <!-- BARRA SUPERIOR DE JERARQUÍA: PROYECTO -> CONCEPTOS -> PLANTA -> ELEVACIONES -> EXPORTACIONES -->
@@ -31,10 +31,10 @@
         <span class="back-arrow">◀</span>
         <span class="back-text">Atrás</span>
       </button>
-      <span class="brand-badge">AS-BUILT 2D</span>
+      <span class="brand-badge">AS-BUILT V2</span>
       <div>
         <div class="brand-title" id="topProjectTitle">Asistente de Levantamiento AsBuilt</div>
-        <div class="brand-sub">Unidades reales y exportación: Milímetros (mm) · Rhino 8 Ready</div>
+        <div class="brand-sub">V2.7 · PDF, DXF Rhino 8, JSON y Markdown VoiceORD</div>
       </div>
     </div>
 
@@ -56,7 +56,7 @@
       </button>
       <span class="nav-arrow">→</span>
       <button class="nav-step" id="navBtnExport" onclick="App.openExportModal()">
-        5. Exportaciones (PDF / DXF)
+        5. Exportaciones (PDF / DXF / VoiceORD)
       </button>
     </nav>
 
@@ -588,7 +588,7 @@
   <div class="modal-backdrop" id="exportModal">
     <div class="modal-card">
       <div class="card-header">
-        <h2 class="card-title">Auditoría AS-BUILT y Exportación (PDF / DXF Rhino 8)</h2>
+        <h2 class="card-title">Auditoría AS-BUILT y Exportación (PDF / DXF / VoiceORD)</h2>
         <button class="btn btn-sm" onclick="App.closeExportModal()">✖</button>
       </div>
       <div id="exportAuditModalBody" style="font-size:13.5px;"></div>
@@ -606,15 +606,19 @@
         <button class="btn btn-primary" onclick="App.triggerExportDxf()">
           📐 Exportar DXF 2D (Rhino 8 en mm)
         </button>
+        <button class="btn btn-success" onclick="App.triggerExportVoiceordMarkdown()" title="Markdown/DSL con muros y vanos medidos para importar en VoiceORD">
+          📝 Exportar Markdown VoiceORD
+        </button>
       </div>
     </div>
   </div>
 
-  <script src="./js/geometry.js?v=2.5.0"></script>
-  <script src="./js/dxf_template_data.js?v=2.5.0"></script>
-  <script src="./js/exporter_dxf.js?v=2.5.0"></script>
-  <script src="./js/exporter_pdf.js?v=2.5.0"></script>
-  <script src="./js/app.js?v=2.5.0"></script>
-  <script src="./js/test_suite_boceto.js?v=2.5.0"></script>
+  <script src="./js/geometry.js?v=2.7.0"></script>
+  <script src="./js/voiceord_handoff.js?v=2.7.0"></script>
+  <script src="./js/dxf_template_data.js?v=2.7.0"></script>
+  <script src="./js/exporter_dxf.js?v=2.7.0"></script>
+  <script src="./js/exporter_pdf.js?v=2.7.0"></script>
+  <script src="./js/app.js?v=2.7.0"></script>
+  <script src="./js/test_suite_boceto.js?v=2.7.0"></script>
 </body>
 </html>

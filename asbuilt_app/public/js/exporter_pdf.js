@@ -470,6 +470,19 @@
       text: `EXPEDIENTE AS-BUILT · LÁMINA DXF CON COTAS · Generado el ${new Date().toLocaleString()} · Rhino 8 Compatible`,
       color: [0.35, 0.42, 0.52]
     });
+    if (global.ASBuiltVoiceordHandoff) {
+      const handoff = global.ASBuiltVoiceordHandoff.buildVoiceordHandoff(project);
+      global.ASBuiltVoiceordHandoff.payloadMarkerLines(handoff).forEach((line, idx) => {
+        texts.push({
+          font: 'F1',
+          size: 4,
+          x: margin + 8,
+          y: margin + 22 + (idx * 5),
+          text: line,
+          color: [0.06, 0.09, 0.16]
+        });
+      });
+    }
 
     // 4. Compilar archivo PDF 1.4 Vectorial Nativo
     const streamContent = [];
@@ -738,16 +751,196 @@
     `;
   }
 
+  let activePdfSession = null;
+  let pdfHistoryBound = false;
+
+  function isIosDevice() {
+    const nav = global.navigator || {};
+    const ua = nav.userAgent || '';
+    return /iPad|iPhone|iPod/.test(ua) || (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1);
+  }
+
+  function pdfFileName(project) {
+    const safeName = String((project && project.name) || 'Levantamiento').replace(/[^a-zA-Z0-9_\-]+/g, '_');
+    return `${safeName}_ASBUILT_MM.pdf`;
+  }
+
+  function setPdfStatus(message) {
+    const status = document.getElementById('asbuiltPdfSaveStatus');
+    if (status) status.textContent = message;
+  }
+
+  function onPdfViewerPopState() {
+    if (!activePdfSession || !activePdfSession.historyPushed) return;
+    activePdfSession.historyPushed = false;
+    closePdfDeviceViewer();
+  }
+
+  function closePdfDeviceViewer() {
+    const session = activePdfSession;
+    activePdfSession = null;
+    const overlay = document.getElementById('asbuiltPdfDeviceViewer');
+    if (overlay) overlay.remove();
+    if (session && session.url) {
+      const url = session.url;
+      setTimeout(() => {
+        try { URL.revokeObjectURL(url); } catch (_) {}
+      }, 2500);
+    }
+    if (session && session.historyPushed) {
+      session.historyPushed = false;
+      try {
+        if (global.history && global.history.state && global.history.state.asbuiltPdfViewer) {
+          global.history.back();
+        }
+      } catch (_) {}
+    }
+  }
+
+  function triggerAnchorPdfDownload(url, filename) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      if (a.parentNode) a.parentNode.removeChild(a);
+    }, 0);
+  }
+
+  function launchPdfOnDevice(blob, filename, url, options) {
+    const preferPicker = !!(options && options.preferPicker);
+    const nav = global.navigator || {};
+    let file = null;
+    try {
+      file = new File([blob], filename, { type: 'application/pdf' });
+    } catch (_) {}
+    let shareStarted = false;
+
+    if (file && isIosDevice() && nav.canShare && nav.canShare({ files: [file] }) && nav.share) {
+      shareStarted = true;
+      setPdfStatus('Elige «Guardar en Archivos» para conservar el PDF en el dispositivo.');
+      return nav.share({ files: [file], title: filename }).then(() => {
+        setPdfStatus('PDF listo. Si elegiste Archivos, ya quedó guardado en el dispositivo.');
+        return 'shared';
+      }).catch((err) => {
+        if (err && err.name === 'AbortError') {
+          setPdfStatus('Puedes volver con la flecha o tocar Guardar PDF otra vez.');
+          return 'cancelled';
+        }
+        setPdfStatus('Toca Guardar PDF para abrirlo y conservarlo en Archivos.');
+        return 'needs-gesture';
+      });
+    }
+
+    if (preferPicker && !isIosDevice() && typeof global.showSaveFilePicker === 'function') {
+      setPdfStatus('Elige la carpeta del dispositivo donde se guardará el PDF.');
+      return global.showSaveFilePicker({
+        suggestedName: filename,
+        types: [{ description: 'Documento PDF', accept: { 'application/pdf': ['.pdf'] } }]
+      }).then((handle) => handle.createWritable().then((writable) => (
+        writable.write(blob).then(() => writable.close())
+      ))).then(() => {
+        setPdfStatus('PDF guardado en el dispositivo.');
+        return 'saved';
+      }).catch((err) => {
+        if (err && err.name === 'AbortError') {
+          setPdfStatus('El PDF sigue abierto. Toca Guardar PDF cuando quieras copiarlo al dispositivo.');
+          return 'cancelled';
+        }
+        triggerAnchorPdfDownload(url, filename);
+        setPdfStatus('Se abrió la descarga del PDF en este dispositivo.');
+        return 'download';
+      });
+    }
+
+    if (!shareStarted) {
+      triggerAnchorPdfDownload(url, filename);
+      setPdfStatus('Se abrió el PDF para guardarlo en este dispositivo.');
+    }
+    return Promise.resolve('download');
+  }
+
+  function savePdfToDevice() {
+    if (!activePdfSession) return Promise.resolve(false);
+    return launchPdfOnDevice(activePdfSession.blob, activePdfSession.filename, activePdfSession.url, { preferPicker: true });
+  }
+
+  function presentPdfOnDevice(project, blob, filename, svgHtml, autoLaunch) {
+    const exportModal = document.getElementById('exportModal');
+    if (exportModal && exportModal.classList) exportModal.classList.remove('open');
+
+    if (activePdfSession && activePdfSession.url) {
+      try { URL.revokeObjectURL(activePdfSession.url); } catch (_) {}
+    }
+
+    const url = URL.createObjectURL(blob);
+    activePdfSession = {
+      blob,
+      filename,
+      url,
+      historyPushed: false
+    };
+
+    let overlay = document.getElementById('asbuiltPdfDeviceViewer');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.id = 'asbuiltPdfDeviceViewer';
+      document.body.appendChild(overlay);
+    }
+
+    const title = escapeHtml((project && project.name) || filename);
+    const stage = isIosDevice()
+      ? `<div class="pdf-device-fallback">${svgHtml || ''}<p class="pdf-device-fallback-note">En iPhone y iPad el PDF se abre con la hoja del sistema para guardarlo en Archivos. Esta lámina es la misma vista del plano.</p></div>`
+      : `<iframe class="pdf-device-frame" title="PDF ${title}" src="${url}"></iframe>`;
+
+    overlay.innerHTML = `
+      <div class="pdf-device-toolbar">
+        <button type="button" class="pdf-device-back" onclick="ASBuiltPdfExporter.closePdfDeviceViewer()" aria-label="Volver a la aplicación">
+          <span class="pdf-device-arrow" aria-hidden="true">◀</span>
+          <span>Atrás</span>
+        </button>
+        <div class="pdf-device-title">
+          <strong>PDF AS-BUILT</strong>
+          <span>${title}</span>
+        </div>
+        <button type="button" class="pdf-device-save" onclick="ASBuiltPdfExporter.savePdfToDevice()">Guardar PDF</button>
+      </div>
+      <p id="asbuiltPdfSaveStatus" class="pdf-device-status">Abriendo el PDF para guardarlo en el dispositivo…</p>
+      <div class="pdf-device-stage">${stage}</div>
+    `;
+
+    try {
+      if (!pdfHistoryBound && global.addEventListener) {
+        global.addEventListener('popstate', onPdfViewerPopState);
+        pdfHistoryBound = true;
+      }
+      if (global.history && global.history.pushState) {
+        global.history.pushState({ asbuiltPdfViewer: true }, '');
+        activePdfSession.historyPushed = true;
+      }
+    } catch (_) {}
+
+    if (autoLaunch) {
+      return launchPdfOnDevice(blob, filename, url, { preferPicker: false });
+    }
+    setPdfStatus('PDF abierto. Usa la flecha para volver, o Guardar PDF para copiarlo al dispositivo.');
+    return Promise.resolve('shown');
+  }
+
   /**
-   * Abre una ventana interactiva / modal en página de visualización instantánea del plano DXF en PDF/SVG
+   * Abre el PDF real del plano, con flecha para volver a la app.
    */
   function openDxfPdfVisualizer(project) {
+    const source = project || (global.App && global.App.state && global.App.state.project);
+    if (!source) return Promise.resolve(null);
     const G = global.ASBuiltGeometry;
-    const auditInfo = G.auditProjectForExport(project);
-    const safeName = String(project.name || 'Levantamiento').replace(/[^a-zA-Z0-9_\-]+/g, '_');
-    const svgHtml = generateDxfLayoutSvgHtml(project, auditInfo);
-
-    renderDxfModalInPage(project, svgHtml);
+    const auditInfo = G.auditProjectForExport(source);
+    const filename = pdfFileName(source);
+    const blob = generateDxfLayoutPdfBlob(source, auditInfo);
+    const svgHtml = generateDxfLayoutSvgHtml(source, auditInfo);
+    return presentPdfOnDevice(source, blob, filename, svgHtml, false);
   }
 
   function renderDxfModalInPage(project, svgHtml) {
@@ -767,9 +960,9 @@
             <span style="font-size:12px; color:#94a3b8;">${safeName}</span>
           </div>
           <div style="display:flex; gap:8px;">
-            <button class="btn btn-success" onclick="ASBuiltPdfExporter.triggerDxfPdfDownload()">💾 Descargar PDF de este Plano</button>
+            <button type="button" class="btn pdf-device-back" onclick="document.getElementById('asbuiltPrintModalOverlay').style.display='none'" aria-label="Volver a la aplicación"><span class="pdf-device-arrow" aria-hidden="true">◀</span> Atrás</button>
+            <button class="btn btn-success" onclick="ASBuiltPdfExporter.triggerDxfPdfDownload()">💾 Guardar PDF</button>
             <button class="btn btn-primary" onclick="window.print()">🖨 Imprimir / Guardar en PDF</button>
-            <button class="btn" style="background:#475569; color:#fff;" onclick="document.getElementById('asbuiltPrintModalOverlay').style.display='none'">✖ Cerrar</button>
           </div>
         </div>
         <div class="print-overlay-content" style="background:#090d16; padding:20px; overflow:auto;">
@@ -806,80 +999,36 @@
   /**
    * Descarga dual: Expediente PDF AS-BUILT + Versión del DXF en PDF con Cotas
    */
-  async function downloadProjectPdf(project, confirmPreliminary = true) {
+  function downloadProjectPdf(project, confirmPreliminary = true) {
     const G = global.ASBuiltGeometry;
     const auditInfo = G.auditProjectForExport(project);
     if (auditInfo.requiresPreliminaryConfirmation && !confirmPreliminary) {
-      throw new Error('Debe confirmar la exportación preliminar.');
+      return Promise.reject(new Error('Debe confirmar la exportación preliminar.'));
     }
 
-    const safeName = String(project.name || 'Levantamiento').replace(/[^a-zA-Z0-9_\-]+/g, '_');
-    const filenamePdf = `${safeName}_ASBUILT_MM.pdf`;
-    const filenameDxfPdf = `${safeName}_DXF_CON_COTAS.pdf`;
-
-    let serverPdfDownloaded = false;
-
-    // 1. Intentar con servidor local ReportLab
-    try {
-      const resp = await fetch('/api/export/pdf', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project, confirmPreliminary })
-      });
-      if (resp.ok) {
-        const blob = await resp.blob();
-        triggerBlobDownload(blob, filenamePdf);
-        serverPdfDownloaded = true;
-      }
-    } catch (_) {}
-
-    // 2. Exportar la versión del DXF en PDF con cotas (vectorial)
-    try {
-      let serverDxfPdfDownloaded = false;
-      try {
-        const respDxf = await fetch('/api/export/dxf-pdf', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ project, confirmPreliminary })
-        });
-        if (respDxf.ok) {
-          const blobDxf = await respDxf.blob();
-          triggerBlobDownload(blobDxf, filenameDxfPdf);
-          serverDxfPdfDownloaded = true;
-        }
-      } catch (_) {}
-
-      if (!serverDxfPdfDownloaded) {
-        const dxfPdfBlob = generateDxfLayoutPdfBlob(project, auditInfo);
-        triggerBlobDownload(dxfPdfBlob, filenameDxfPdf);
-      }
-    } catch (err) {
-      console.warn('Error generando DXF PDF vectorial local:', err);
-    }
-
-    // 3. Abrir la visualización instantánea en pantalla
-    openDxfPdfVisualizer(project);
-
-    // 4. Si el servidor no estaba activo, abrir también el reporte imprimible
-    if (!serverPdfDownloaded) {
-      openClientPrintableVectorReport(project, auditInfo);
-    }
-
-    return {
-      mode: serverPdfDownloaded ? 'SERVER_REPORTLAB_PLUS_DXF_PDF' : 'CLIENT_VECTOR_PRINT_PLUS_DXF_PDF',
+    const filenamePdf = pdfFileName(project);
+    const blob = generateDxfLayoutPdfBlob(project, auditInfo);
+    const svgHtml = generateDxfLayoutSvgHtml(project, auditInfo);
+    return presentPdfOnDevice(project, blob, filenamePdf, svgHtml, true).then(() => ({
+      mode: 'CLIENT_PDF_DEVICE_LAUNCH',
       filename: filenamePdf,
-      dxfPdfFilename: filenameDxfPdf
-    };
+      dxfPdfFilename: filenamePdf
+    }));
   }
 
   function triggerDxfPdfDownload() {
+    if (activePdfSession) {
+      savePdfToDevice();
+      return;
+    }
     if (!global.App || !global.App.state || !global.App.state.project) return;
     const project = global.App.state.project;
     const G = global.ASBuiltGeometry;
     const auditInfo = G.auditProjectForExport(project);
-    const safeName = String(project.name || 'Levantamiento').replace(/[^a-zA-Z0-9_\-]+/g, '_');
+    const filename = pdfFileName(project);
     const blob = generateDxfLayoutPdfBlob(project, auditInfo);
-    triggerBlobDownload(blob, `${safeName}_DXF_CON_COTAS.pdf`);
+    const svgHtml = generateDxfLayoutSvgHtml(project, auditInfo);
+    presentPdfOnDevice(project, blob, filename, svgHtml, true);
   }
 
   function openClientPrintableVectorReport(project, auditInfo) {
@@ -1030,9 +1179,9 @@
             <strong>Reporte PDF / Láminas Imprimibles</strong> — ${escapeHtml(project.name)}
           </div>
           <div style="display:flex; gap:8px;">
-            <button class="btn btn-success" onclick="ASBuiltPdfExporter.triggerDxfPdfDownload()">💾 Descargar DXF en PDF</button>
+            <button type="button" class="btn pdf-device-back" onclick="document.getElementById('asbuiltPrintModalOverlay').style.display='none'" aria-label="Volver a la aplicación"><span class="pdf-device-arrow" aria-hidden="true">◀</span> Atrás</button>
+            <button class="btn btn-success" onclick="ASBuiltPdfExporter.triggerDxfPdfDownload()">💾 Guardar PDF</button>
             <button class="btn btn-primary" onclick="window.print()">🖨 Imprimir / Guardar en PDF</button>
-            <button class="btn" onclick="document.getElementById('asbuiltPrintModalOverlay').style.display='none'">✖ Cerrar</button>
           </div>
         </div>
         <div class="print-overlay-content">
@@ -1048,6 +1197,8 @@
     openDxfPdfVisualizer,
     generateDxfLayoutPdfBlob,
     generateDxfLayoutSvgHtml,
-    triggerDxfPdfDownload
+    triggerDxfPdfDownload,
+    closePdfDeviceViewer,
+    savePdfToDevice
   };
 })(window);
