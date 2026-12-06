@@ -921,8 +921,11 @@
           finishPolloDrawing();
         }
       } else if (e.key === 'Delete' || e.key === 'Del') {
-        // Habilitar tecla Suprimir / Delete para muros, bases o huecos seleccionados
-        if (!isInput && (state.planTool === 'SELECT' || state.selectedEntity)) {
+        // Habilitar tecla Suprimir / Delete para cualquier elemento seleccionado (muros, bases, huecos o dispositivos/vanos en elevación)
+        if (!isInput && state.selectedEntity) {
+          if (state.mainView === 'ELEVATION' && state.selectedEntity.kind !== 'ELEMENT') {
+            return;
+          }
           e.preventDefault();
           deleteSelectedEntity();
         }
@@ -5046,6 +5049,20 @@
       c.concreteBases = (c.concreteBases || []).filter((p) => p.id !== id);
     } else if (kind === 'GAP') {
       c.separations = (c.separations || []).filter((s) => s.id !== id);
+    } else if (kind === 'ELEMENT') {
+      const targetWall = (c.walls || []).find((w) => (w.elements || []).some((el) => el.id === id));
+      if (targetWall) {
+        targetWall.elements = (targetWall.elements || []).filter((el) => el.id !== id);
+        state.selectedEntity = targetWall.elements.length > 0
+          ? { kind: 'ELEMENT', id: targetWall.elements[0].id }
+          : null;
+      } else {
+        state.selectedEntity = null;
+      }
+      saveCurrentProject(false);
+      renderAll();
+      showToastNotification(`Elemento eliminado.`);
+      return;
     }
     state.selectedEntity = state.activeWallId ? { kind: 'WALL', id: state.activeWallId } : null;
     saveCurrentProject(false);
